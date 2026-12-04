@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tri Photos</title>
+<style>
+  :root {
+    --bg: #111114; --panel: #1a1a20; --panel2: #23232b; --line: #2f2f39;
+    --text: #ececf1; --muted: #9a9aa8; --accent: #7c8cff;
+    --keep: #2ecc71; --trash: #ff5a5f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button { font: inherit; color: inherit; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #0b0b18; font-weight: 600; }
+  button.danger { background: var(--trash); border-color: var(--trash); color: #1a0506; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+
+  #app { display: grid; grid-template-columns: 270px 1fr; grid-template-rows: auto 1fr; height: 100%; }
+  header { grid-column: 1 / 3; display: flex; align-items: center; gap: 16px; padding: 10px 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; white-space: nowrap; }
+  #progress { flex: 1; min-width: 0; }
+  #progress .msg { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #progress .bar { height: 4px; background: var(--panel2); border-radius: 3px; margin-top: 4px; overflow: hidden; }
+  #progress .bar div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  #totals { color: var(--muted); white-space: nowrap; }
+  #trashBtn { white-space: nowrap; }
+
+  nav { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding: 8px; }
+  nav .cat { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+  nav .cat:hover { background: var(--panel2); }
+  nav .cat.active { background: var(--panel2); outline: 1px solid var(--accent); }
+  nav .cat .n { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
+  nav .sep { height: 1px; background: var(--line); margin: 8px 4px; }
+  nav .hint { color: var(--muted); font-size: 12px; padding: 10px; }
+
+  main { overflow-y: auto; padding: 16px 20px 60px; }
+  .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .head h2 { margin: 0 0 2px; font-size: 20px; }
+  .head .desc { color: var(--muted); }
+  .head .grow { flex: 1; min-width: 240px; }
+  .head label { color: var(--muted); display: flex; align-items: center; gap: 6px; user-select: none; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .tile { position: relative; aspect-ratio: 1; background: var(--panel2); border-radius: 8px; overflow: hidden;
+    cursor: pointer; border: 2px solid transparent; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .badge { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.7); padding: 1px 6px;
+    border-radius: 5px; font-size: 11.5px; }
+  .tile .play { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.7); border-radius: 5px;
+    padding: 0 6px; font-size: 11.5px; }
+  .tile .acts { position: absolute; right: 4px; top: 4px; display: none; gap: 4px; }
+  .tile:hover .acts { display: flex; }
+  .tile .acts button { padding: 2px 7px; font-size: 13px; background: rgba(0,0,0,.75); }
+  .tile.keep { border-color: var(--keep); }
+  .tile.trash { border-color: var(--trash); }
+  .tile.trash img { opacity: .35; }
+  .tile.trash::after { content: "✕"; position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 42px; color: var(--trash); pointer-events: none; }
+  .more { margin: 18px auto; display: block; }
+  .empty { color: var(--muted); padding: 50px 0; text-align: center; font-size: 15px; }
+
+  .group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 12px; }
+  .group .gh { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--muted); gap: 8px; }
+  .group .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+  .group .tile .lbl { position: absolute; top: 6px; right: 6px; padding: 1px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600; }
+  .group .tile.keep .lbl { background: var(--keep); color: #04170b; }
+  .group .tile.trash .lbl { background: var(--trash); color: #1a0506; }
+  .group .tile .zoom { position: absolute; left: 6px; top: 6px; padding: 0 6px; font-size: 12px; background: rgba(0,0,0,.7); border: 0; }
+
+  .banner { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .banner p { margin: 4px 0 10px; color: var(--muted); }
+
+  /* ---------- Swipe ---------- */
+  #swipe { position: fixed; inset: 0; background: #0a0a0d; display: none; flex-direction: column; z-index: 10; }
+  #swipe.open { display: flex; }
+  #swipe .top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+  #swipe .top .t { flex: 1; color: var(--muted); }
+  #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; }
+  #card { position: absolute; inset: 4px 20px; display: flex; align-items: center; justify-content: center;
+    will-change: transform; }
+  #card img, #card video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px;
+    user-select: none; -webkit-user-drag: none; background: #000; }
+  #card .stamp { position: absolute; top: 30px; padding: 6px 16px; border: 4px solid; border-radius: 10px;
+    font-size: 34px; font-weight: 800; opacity: 0; pointer-events: none; letter-spacing: 2px; }
+  #card .stamp.k { left: 30px; color: var(--keep); border-color: var(--keep); transform: rotate(-12deg); }
+  #card .stamp.t { right: 30px; color: var(--trash); border-color: var(--trash); transform: rotate(12deg); }
+  #card .err { color: var(--muted); text-align: center; }
+  #info { text-align: center; padding: 6px 16px 0; color: var(--muted); font-size: 13px; min-height: 24px; }
+  #info b { color: var(--text); }
+  #info .tag { display: inline-block; background: var(--panel2); border-radius: 5px; padding: 0 6px; margin: 0 2px; color: var(--text); }
+  #swipe .bottom { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 12px 16px 16px; flex-wrap: wrap; }
+  #swipe .big { width: 64px; height: 64px; border-radius: 50%; font-size: 28px; padding: 0; }
+  #swipe .big.t { border: 2px solid var(--trash); color: var(--trash); }
+  #swipe .big.k { border: 2px solid var(--keep); color: var(--keep); }
+  #swipe .keys { color: var(--muted); font-size: 12px; text-align: center; padding-bottom: 8px; }
+  kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font-size: 11.5px; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel2);
+    border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; display: none; z-index: 20; max-width: 90vw; }
+
+  @media (max-width: 760px) {
+    #app { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
+    header { grid-column: 1; flex-wrap: wrap; }
+    nav { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    nav .cat { flex-direction: column; min-width: 120px; }
+    nav .sep, nav .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>📷 Tri Photos</h1>
+    <div id="progress"><div class="msg">Chargement…</div><div class="bar"><div></div></div></div>
+    <div id="totals"></div>
+    <button id="trashBtn" onclick="selectCat('trash')">🗑 À supprimer : 0</button>
+  </header>
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+
+<div id="swipe">
+  <div class="top">
+    <div class="t" id="swipeTitle"></div>
+    <button onclick="openExternal()" title="Ouvrir avec le lecteur de l'ordinateur (O)">↗ Ouvrir</button>
+    <button onclick="closeSwipe()">✕ Fermer (Échap)</button>
+  </div>
+  <div id="stage"><div id="card"></div></div>
+  <div id="info"></div>
+  <div class="bottom">
+    <button onclick="undo()" title="Annuler (Retour arrière)">↩ Annuler</button>
+    <button class="big t" onclick="decideCur('trash')" title="Jeter (←)">✕</button>
+    <button onclick="skip()" title="Passer (↑)">Passer</button>
+    <button class="big k" onclick="decideCur('keep')" title="Garder (→)">♥</button>
+    <span id="videoCtl" style="display:none; gap:8px">
+      <button id="speedBtn" onclick="cycleSpeed()" title="Vitesse (S)">1×</button>
+      <button id="muteBtn" onclick="toggleMute()" title="Son (M)">🔇</button>
+    </span>
+  </div>
+  <div class="keys"><kbd>←</kbd> jeter · <kbd>→</kbd> garder · <kbd>↑</kbd> passer · <kbd>⌫</kbd> annuler ·
+    <kbd>Espace</kbd> pause · <kbd>S</kbd> vitesse · <kbd>M</kbd> son · <kbd>O</kbd> ouvrir · ou fais glisser la photo</div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = (u, body) => fetch(u, body === undefined ? {} : {
+  method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+}).then(r => r.json());
+
+function fmtSize(b) {
+  if (b >= 1e9) return (b / 1e9).toFixed(b >= 1e10 ? 0 : 1).replace('.', ',') + ' Go';
+  if (b >= 1e6) return Math.round(b / 1e6) + ' Mo';
+  return Math.round(b / 1e3) + ' Ko';
+}
+function fmtDur(s) {
+  if (s == null) return '';
+  s = Math.round(s); const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}` : `${m}:${String(s%60).padStart(2,'0')}`;
+}
+function fmtDate(t) {
+  if (!t) return '';
+  return new Date(t * 1000).toLocaleString('fr-FR', {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'});
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(msg, ms = 3500) {
+  const t = $('#toast'); t.innerHTML = msg; t.style.display = 'block';
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms);
+}
+
+let STATS = null, CAT = 'videos', UNDECIDED = true, LIST = [], LIST_TOTAL = 0, GROUPS = [], GROUPS_TOTAL = 0;
+
+// ---------------------------------------------------------------- stats / nav
+async function refreshStats() {
+  STATS = await api('/api/stats');
+  const p = STATS.progress;
+  $('#progress .msg').textContent = p.message + '  —  ' + STATS.root;
+  $('#progress .bar div').style.width = p.phase === 'ready' ? '100%' : (p.total ? (100 * p.done / p.total) + '%' : '3%');
+  $('#totals').textContent = `${STATS.total.count} fichiers · ${fmtSize(STATS.total.size)}`;
+  $('#trashBtn').textContent = `🗑 À supprimer : ${STATS.trash.count}${STATS.trash.count ? ' (' + fmtSize(STATS.trash.size) + ')' : ''}`;
+  const nav = $('#nav');
+  let h = '';
+  for (const c of STATS.cats) {
+    if (c.key === 'photos' || c.key === 'trash') h += '<div class="sep"></div>';
+    if (c.key === 'dup') h += '<div class="sep"></div>';
+    let n = c.view === 'groups' ? `${c.undecided} groupes` :
+      `${c.count}${c.count ? ' · ' + fmtSize(c.size) : ''}`;
+    if (c.view === 'grid' && c.count && c.undecided !== c.count) n += `<br>${c.undecided} à trier`;
+    h += `<div class="cat ${c.key === CAT ? 'active' : ''}" onclick="selectCat('${c.key}')"><span>${esc(c.title)}</span><span class="n">${n}</span></div>`;
+  }
+  h += `<div class="hint">Rien n'est supprimé : les fichiers jetés sont déplacés dans <b>_A_SUPPRIMER</b> quand tu le décides.</div>`;
+  nav.innerHTML = h;
+  return STATS;
+}
+const cat = k => STATS.cats.find(c => c.key === k);
+
+async function selectCat(k) {
+  CAT = k; $('#main').scrollTop = 0;
+  await refreshStats();
+  render();
+}
+
+// ---------------------------------------------------------------- vues
+async function render() {
+  const c = cat(CAT), m = $('#main');
+  let head = `<div class="head"><div class="grow"><h2>${esc(c.title)}</h2><div class="desc">${esc(c.desc)}</div></div>`;
+  if (c.view === 'grid') {
+    head += `<label><input type="checkbox" ${UNDECIDED ? 'checked' : ''} onchange="UNDECIDED=this.checked; render()"> seulement à trier</label>
+      <button class="primary" onclick="startSwipe()">▶ Mode swipe</button>`;
+  }
+  head += '</div>';
+
+  if (c.view === 'groups') return renderGroups(head);
+  if (c.view === 'trash') {
+    head += `<div class="banner"><b>${STATS.trash.count} fichiers marqués · ${fmtSize(STATS.trash.size)}</b>
+      <p>Clique sur une miniature pour la retirer de la liste. Le bouton ci-dessous déplace les fichiers dans le dossier
+      <b>_A_SUPPRIMER</b> (à l'intérieur de ton dossier photos). Tu pourras encore les restaurer ; tu supprimes ce dossier toi-même quand tu es sûr.</p>
+      <button class="danger" ${STATS.trash.count ? '' : 'disabled'} onclick="applyTrash()">Déplacer ${STATS.trash.count} fichiers dans _A_SUPPRIMER</button></div>`;
+  }
+  if (c.view === 'moved') {
+    head += `<div class="banner"><p>Ces fichiers sont dans <b>_A_SUPPRIMER</b>. Clique sur une miniature pour la remettre à sa place.
+      Quand tu es sûr, supprime toi-même le dossier <b>_A_SUPPRIMER</b>.</p></div>`;
+  }
+  const filt = c.view === 'grid' && UNDECIDED;
+  const r = await api(`/api/list?cat=${CAT}&offset=0&limit=150&undecided=${filt ? 1 : 0}`);
+  LIST = r.items; LIST_TOTAL = r.total;
+  m.innerHTML = head + `<div class="grid" id="grid"></div><div id="moreWrap"></div>`;
+  appendTiles(LIST);
+}
+
+function tileHtml(it) {
+  const badge = it.kind === 'video' ? `${fmtDur(it.duration)} · ${fmtSize(it.size)}` : fmtSize(it.size);
+  const acts = (CAT === 'moved' || CAT === 'trash') ? '' :
+    `<div class="acts"><button title="Garder" onclick="event.stopPropagation(); quick(${it.id}, 'keep')">♥</button>
+     <button title="Jeter" onclick="event.stopPropagation(); quick(${it.id}, 'trash')">✕</button></div>`;
+  return `<div class="tile ${it.status || ''}" id="t${it.id}" onclick="tileClick(${it.id})" title="${esc(it.name)} — ${fmtDate(it.taken)}">
+    <img loading="lazy" src="/thumb/${it.id}">${it.kind === 'video' ? '<span class="play">▶</span>' : (it.live ? '<span class="play">LIVE</span>' : '')}
+    <span class="badge">${badge}</span>${acts}</div>`;
+}
+function appendTiles(items) {
+  const g = $('#grid');
+  if (!LIST.length) { g.outerHTML = `<div class="empty">${emptyMsg()}</div>`; return; }
+  g.insertAdjacentHTML('beforeend', items.map(tileHtml).join(''));
+  $('#moreWrap').innerHTML = LIST.length < LIST_TOTAL ?
+    `<button class="more" onclick="loadMore()">Afficher plus (${LIST_TOTAL - LIST.length} restants)</button>` : '';
+}
+function emptyMsg() {
+  if (STATS.progress.phase !== 'ready') return 'Analyse en cours… les fichiers apparaîtront ici au fur et à mesure.';
+  if (CAT === 'trash') return 'Rien à supprimer pour l\'instant.';
+  if (CAT === 'moved') return 'Aucun fichier déplacé.';
+  return UNDECIDED ? '🎉 Tout est trié dans cette catégorie.' : 'Rien ici.';
+}
+async function loadMore() {
+  const filt = cat(CAT).view === 'grid' && UNDECIDED;
+  const r = await api(`/api/list?cat=${CAT}&offset=${LIST.length}&limit=150&undecided=${filt ? 1 : 0}`);
+  LIST.push(...r.items); appendTiles(r.items);
+}
+async function quick(id, status) {
+  const it = LIST.find(x => x.id === id);
+  const ns = it && it.status === status ? null : status;
+  await api('/api/decide', {ids: [id], status: ns});
+  if (it) it.status = ns;
+  const t = $('#t' + id); t.classList.remove('keep', 'trash'); if (ns) t.classList.add(ns);
+  refreshStats();
+}
+async function tileClick(id) {
+  if (CAT === 'trash') {
+    await api('/api/decide', {ids: [id], status: null});
+    $('#t' + id).remove(); toast('Retiré de la liste.'); refreshStats(); return;
+  }
+  if (CAT === 'moved') {
+    const r = await api('/api/restore', {ids: [id]});
+    if (r.errors.length) toast('Erreur : ' + esc(r.errors[0])); else { $('#t' + id).remove(); toast('Fichier restauré.'); }
+    refreshStats(); return;
+  }
+  startSwipe(id);
+}
+async function applyTrash() {
+  if (!confirm(`Déplacer ${STATS.trash.count} fichiers (${fmtSize(STATS.trash.size)}) dans le dossier _A_SUPPRIMER ?`)) return;
+  toast('Déplacement en cours…', 60000);
+  const r = await api('/api/apply', {});
+  toast(`${r.moved} fichiers déplacés (${fmtSize(r.size)}).` + (r.errors.length ? `<br>${r.errors.length} erreurs : ${esc(r.errors[0])}` : ''), 7000);
+  await refreshStats(); render();
+}
+
+// ---------------------------------------------------------------- groupes
+async function renderGroups(head) {
+  const type = CAT;
+  const r = await api(`/api/groups?type=${type}&offset=0&limit=25`);
+  GROUPS = r.groups; GROUPS_TOTAL = r.total;
+  for (const g of GROUPS) {
+    g.sel = {};
+    for (const it of g.items) g.sel[it.id] = it.status === 'trash' ? 'trash' : (it.id === g.best ? 'keep' : 'trash');
+  }
+  let h = head;
+  if (!GROUPS.length) { $('#main').innerHTML = h + `<div class="empty">${STATS.progress.phase === 'ready' ? '🎉 Aucun groupe à traiter.' : 'Analyse en cours…'}</div>`; return; }
+  h += `<div class="banner"><b>${GROUPS_TOTAL} groupes</b>
+    <p>Dans chaque groupe, la meilleure version (plus grande résolution, plus nette) est en <b style="color:var(--keep)">vert</b>.
+    Clique sur une miniature pour inverser garder/jeter, sur 🔍 pour l'agrandir.</p>
+    <button class="primary" onclick="validateAll()">✓ Valider les ${GROUPS.length} groupes de cette page</button></div>`;
+  h += GROUPS.map((g, gi) => `<div class="group" id="g${gi}"><div class="gh"><span>${g.items.length} fichiers · ${fmtDate(g.items[0].taken)}</span>
+      <span><button onclick="keepAllGroup(${gi})">Tout garder</button> <button class="primary" onclick="validateGroup(${gi})">Valider</button></span></div>
+      <div class="grid">${g.items.map(it => groupTile(g, gi, it)).join('')}</div></div>`).join('');
+  $('#main').innerHTML = h;
+}
+function groupTile(g, gi, it) {
+  const s = g.sel[it.id];
+  return `<div class="tile ${s}" id="gt${it.id}" onclick="toggleSel(${gi}, ${it.id})" title="${esc(it.rel)}">
+    <img loading="lazy" src="/thumb/${it.id}"><span class="lbl">${s === 'keep' ? 'Garder' : 'Jeter'}</span>
+    <button class="zoom" onclick="event.stopPropagation(); viewOnly(${it.id})">🔍</button>
+    <span class="badge">${it.width ? it.width + '×' + it.height + ' · ' : ''}${fmtSize(it.size)}</span></div>`;
+}
+function toggleSel(gi, id) {
+  const g = GROUPS[gi]; g.sel[id] = g.sel[id] === 'keep' ? 'trash' : 'keep';
+  const t = $('#gt' + id); t.className = 'tile ' + g.sel[id]; t.querySelector('.lbl').textContent = g.sel[id] === 'keep' ? 'Garder' : 'Jeter';
+}
+function keepAllGroup(gi) { const g = GROUPS[gi]; for (const id in g.sel) g.sel[id] = 'keep'; validateGroup(gi); }
+async function validateGroup(gi, silent) {
+  const g = GROUPS[gi]; if (g.done) return;
+  const keep = [], trash = [];
+  for (const [id, s] of Object.entries(g.sel)) (s === 'keep' ? keep : trash).push(+id);
+  await api('/api/group_done', {key: g.key, keep, trash});
+  g.done = true; $('#g' + gi).remove();
+  if (!silent) { refreshStats(); if (!document.querySelector('.group')) render(); }
+}
+async function validateAll() {
+  for (let i = 0; i < GROUPS.length; i++) await validateGroup(i, true);
+  await refreshStats(); render(); toast('Groupes validés. Les doublons sont dans « À supprimer ».');
+}
+
+// ---------------------------------------------------------------- swipe
+let Q = [], QI = 0, CACHE = {}, HIST = [], SPEED = 1, MUTED = true, VIEW_ONLY = false;
+
+async function startSwipe(startId) {
+  VIEW_ONLY = false;
+  Q = await api(`/api/ids?cat=${CAT}&undecided=${UNDECIDED ? 1 : 0}`);
+  if (startId) { let i = Q.indexOf(startId); if (i < 0) { Q.unshift(startId); i = 0; } QI = i; } else QI = 0;
+  if (!Q.length) { toast('Rien à trier ici.'); return; }
+  HIST = []; CACHE = {};
+  $('#swipe').classList.add('open');
+  await show();
+}
+async function viewOnly(id) {
+  VIEW_ONLY = true; Q = [id]; QI = 0; HIST = []; CACHE = {};
+  $('#swipe').classList.add('open'); await show();
+}
+function closeSwipe() {
+  $('#swipe').classList.remove('open'); $('#card').innerHTML = '';
+  if (!VIEW_ONLY) { refreshStats(); render(); }
+}
+async function ensure(from) {
+  const need = Q.slice(from, from + 30).filter(id => !CACHE[id]);
+  if (!need.length) return;
+  for (const it of await api('/api/items?ids=' + need.join(','))) CACHE[it.id] = it;
+}
+async function show() {
+  const card = $('#card');
+  if (QI >= Q.length) {
+    card.innerHTML = `<div class="err"><h2>🎉 Fini pour cette catégorie !</h2><p>${HIST.filter(h => h.status === 'trash').length} jetés pendant cette session.</p>
+      <button class="primary" onclick="closeSwipe()">Retour</button></div>`;
+    $('#info').innerHTML = ''; $('#videoCtl').style.display = 'none'; return;
+  }
+  await ensure(QI);
+  const it = CACHE[Q[QI]];
+  if (!it) { QI++; return show(); }
+  $('#swipeTitle').textContent = VIEW_ONLY ? it.name : `${cat(CAT).title} — ${QI + 1} / ${Q.length}`;
+  card.style.transform = ''; card.style.transition = '';
+  const stamps = '<div class="stamp k">GARDER</div><div class="stamp t">JETER</div>';
+  if (it.kind === 'video') {
+    card.innerHTML = `<video id="vid" src="/media/${it.id}" autoplay loop playsinline ${MUTED ? 'muted' : ''} controls></video>${stamps}`;
+    const v = $('#vid'); v.playbackRate = SPEED;
+    v.onerror = () => { card.innerHTML = `<div class="err"><img src="/thumb/${it.id}" style="max-height:50vh"><p>Le navigateur ne sait pas lire cette vidéo (souvent du HEVC).</p>
+      <button onclick="openExternal()">↗ L'ouvrir avec le lecteur de l'ordinateur</button></div>${stamps}`; };
+    $('#videoCtl').style.display = 'inline-flex';
+  } else {
+    card.innerHTML = `<img src="/media/${it.id}" draggable="false" onerror="this.src='/thumb/${it.id}'">${stamps}`;
+    $('#videoCtl').style.display = 'none';
+  }
+  const tags = it.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('');
+  const st = it.status === 'keep' ? ' · <span style="color:var(--keep)">déjà gardée</span>' : it.status === 'trash' ? ' · <span style="color:var(--trash)">déjà marquée à jeter</span>' : '';
+  $('#info').innerHTML = `<b>${esc(it.name)}</b> · ${fmtDate(it.taken)} · ${fmtSize(it.size)}` +
+    (it.kind === 'video' ? ` · ${fmtDur(it.duration)}` : '') + (it.width ? ` · ${it.width}×${it.height}` : '') +
+    (it.make ? ` · ${esc(it.make)}` : '') + (it.live ? ' · Live Photo' : '') + st + (tags ? '<br>' + tags : '');
+  // précharge les photos suivantes
+  ensure(QI + 1).then(() => Q.slice(QI + 1, QI + 3).forEach(id => { const n = CACHE[id]; if (n && n.kind === 'photo') new Image().src = '/media/' + id; }));
+}
+async function decideCur(status) {
+  if (QI >= Q.length) return;
+  const it = CACHE[Q[QI]];
+  if (VIEW_ONLY) return;
+  HIST.push({qi: QI, id: it.id, prev: it.status, status});
+  api('/api/decide', {ids: [it.id], status});
+  it.status = status;
+  await fly(status === 'keep' ? 1 : -1);
+  QI++; show();
+}
+function skip() { if (QI < Q.length) { QI++; show(); } }
+async function undo() {
+  const h = HIST.pop(); if (!h) return;
+  await api('/api/decide', {ids: [h.id], status: h.prev});
+  CACHE[h.id].status = h.prev; QI = h.qi; show(); toast('Annulé.', 1200);
+}
+function fly(dir) {
+  const card = $('#card');
+  card.style.transition = 'transform .22s ease-in, opacity .22s';
+  card.style.transform = `translateX(${dir * 120}vw) rotate(${dir * 18}deg)`;
+  return new Promise(r => setTimeout(() => { card.style.opacity = 1; r(); }, 200));
+}
+function cycleSpeed() {
+  SPEED = {1: 2, 2: 4, 4: 1}[SPEED]; $('#speedBtn').textContent = SPEED + '×';
+  const v = $('#vid'); if (v) v.playbackRate = SPEED;
+}
+function toggleMute() {
+  MUTED = !MUTED; $('#muteBtn').textContent = MUTED ? '🔇' : '🔊';
+  const v = $('#vid'); if (v) v.muted = MUTED;
+}
+function openExternal() { const id = Q[QI]; if (id) api('/api/open/' + id, {}); }
+
+// glisser à la souris / au doigt
+(() => {
+  const stage = $('#stage'); let x0 = null, dx = 0;
+  stage.addEventListener('pointerdown', e => {
+    if (e.target.tagName === 'VIDEO' && e.offsetY > e.target.clientHeight - 50) return; // barre de contrôle vidéo
+    if (e.target.tagName === 'BUTTON') return;
+    x0 = e.clientX; dx = 0; stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', e => {
+    if (x0 === null) return;
+    dx = e.clientX - x0;
+    const card = $('#card'); card.style.transition = '';
+    card.style.transform = `translateX(${dx}px) rotate(${dx / 25}deg)`;
+    const k = card.querySelector('.stamp.k'), t = card.querySelector('.stamp.t');
+    if (k) k.style.opacity = Math.max(0, Math.min(1, dx / 120));
+    if (t) t.style.opacity = Math.max(0, Math.min(1, -dx / 120));
+  });
+  const end = () => {
+    if (x0 === null) return; x0 = null;
+    if (dx > 110) decideCur('keep');
+    else if (dx < -110) decideCur('trash');
+    else {
+      const card = $('#card'); card.style.transition = 'transform .2s'; card.style.transform = '';
+      card.querySelectorAll('.stamp').forEach(s => s.style.opacity = 0);
+      if (Math.abs(dx) < 5) { const v = $('#vid'); if (v) v.paused ? v.play() : v.pause(); }
+    }
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+})();
+
+document.addEventListener('keydown', e => {
+  if (!$('#swipe').classList.contains('open')) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') decideCur('trash');
+  else if (k === 'ArrowRight') decideCur('keep');
+  else if (k === 'ArrowUp' || k === 'ArrowDown') skip();
+  else if (k === 'Backspace' || k === 'z' || k === 'Z') undo();
+  else if (k === 'Escape') closeSwipe();
+  else if (k === 's' || k === 'S') cycleSpeed();
+  else if (k === 'm' || k === 'M') toggleMute();
+  else if (k === 'o' || k === 'O') openExternal();
+  else if (k === ' ') { const v = $('#vid'); if (v) v.paused ? v.play() : v.pause(); }
+  else return;
+  e.preventDefault();
+});
+
+// ---------------------------------------------------------------- démarrage
+(async () => {
+  await refreshStats(); render();
+  let lastPhase = STATS.progress.phase, lastDone = -1;
+  setInterval(async () => {
+    if ($('#swipe').classList.contains('open')) return;
+    const p = STATS.progress;
+    if (p.phase === 'ready' && lastPhase === 'ready') return;
+    await refreshStats();
+    const np = STATS.progress;
+    if (np.phase === 'ready' && lastPhase !== 'ready') render();   // fin d'analyse
+    else if (np.phase === 'analyzing' && LIST.length < 30 && np.done - lastDone > 100) { lastDone = np.done; render(); }
+    lastPhase = np.phase;
+  }, 2000);
+})();
+</script>
+</body>
+</html>
