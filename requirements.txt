@@ -4,3 +4,4 @@ pillow-heif>=0.16
 imagehash>=4.3
 opencv-python-headless>=4.8
 numpy>=1.24
+pyicloud>=2026.10

@@ -169,13 +169,29 @@ def analyze(job):
 # Catégories
 # --------------------------------------------------------------------------
 
-SCREEN_SQL = ("kind='photo' AND (lower(rel) LIKE '%screenshot%' OR lower(rel) LIKE '%capture d%'"
+SCREEN_SQL = ("kind='photo' AND analyzed=1 AND (lower(rel) LIKE '%screenshot%' OR lower(rel) LIKE '%capture d%'"
               " OR (ext='.png' AND COALESCE(make,'')=''))")
-RECEIVED_SQL = ("kind='photo' AND COALESCE(make,'')='' AND ext IN ('.jpg','.jpeg','.webp','.gif')"
+RECEIVED_SQL = ("kind='photo' AND analyzed=1 AND COALESCE(make,'')='' AND ext IN ('.jpg','.jpeg','.webp','.gif')"
                 " AND lower(rel) NOT LIKE '%screenshot%'")
+# Mode iCloud : pas d'EXIF, mais iCloud sait lui-même ce qui est une capture d'écran.
+ICLOUD_SCREEN_SQL = "kind='photo' AND screenshot=1"
+ICLOUD_RECEIVED_SQL = ("kind='photo' AND COALESCE(screenshot,0)=0 AND ext IN ('.jpg','.jpeg','.png','.webp','.gif')"
+                       " AND upper(COALESCE(name,'')) NOT LIKE 'IMG%'")
 
 
-def categories(blur_t, dark_t):
+def default_data_dir(key):
+    """Index et miniatures : dans le dossier personnel, JAMAIS dans le dossier photos
+    (un dossier synchronisé, comme iCloud pour Windows, enverrait les miniatures dans le cloud)."""
+    return Path.home() / '.tri-photos' / hashlib.sha1(str(key).encode('utf-8')).hexdigest()[:12]
+
+
+def is_synced_icloud_folder(path):
+    low = str(path).lower().replace('\\', '/')
+    return 'icloudphotos' in low or 'icloud photos' in low or 'icloud drive' in low or 'iclouddrive' in low
+
+
+def categories(blur_t, dark_t, icloud=False):
+    screens, received = (ICLOUD_SCREEN_SQL, ICLOUD_RECEIVED_SQL) if icloud else (SCREEN_SQL, RECEIVED_SQL)
     # (clé, titre, description, filtre SQL, tri SQL, type d'affichage)
     return [
         ('all', 'Tout', 'Toute la photothèque, la plus récente en premier.',
@@ -191,16 +207,19 @@ def categories(blur_t, dark_t):
         ('dark', 'Trop sombres', 'Photos quasi noires : poche, objectif caché…',
          f"kind='photo' AND bright IS NOT NULL AND bright < {dark_t}", 'bright ASC', 'grid'),
         ('screens', "Captures d'écran", "Souvent utiles sur le moment, rarement ensuite.",
-         SCREEN_SQL, 'taken DESC', 'grid'),
+         screens, 'taken DESC', 'grid'),
         ('received', 'Images reçues', "Sans infos d'appareil photo : WhatsApp, Internet, mèmes…",
-         RECEIVED_SQL, 'taken DESC', 'grid'),
+         received, 'taken DESC', 'grid'),
         ('small', 'Petites images', 'Moins de 0,4 mégapixel : stickers, miniatures…',
          "kind='photo' AND width IS NOT NULL AND width*height < 400000", 'size ASC', 'grid'),
         ('photos', 'Toutes les photos', 'Les photos, la plus récente en premier.',
          "kind='photo'", 'taken DESC', 'grid'),
-        ('trash', 'À supprimer', "Ce que tu as marqué. Rien n'est encore déplacé.",
+        ('trash', 'À supprimer', "Ce que tu as marqué. Rien n'est encore supprimé." if icloud
+         else "Ce que tu as marqué. Rien n'est encore déplacé.",
          "status='trash'", 'size DESC', 'trash'),
-        ('moved', 'Déjà déplacées', f'Fichiers déplacés dans {TRASH_DIR}. Tu peux encore les restaurer.',
+        ('moved', 'Supprimées sur iCloud' if icloud else 'Déjà déplacées',
+         "Envoyées dans « Supprimés récemment » d'iCloud : récupérables 30 jours depuis l'iPhone ou icloud.com."
+         if icloud else f'Fichiers déplacés dans {TRASH_DIR}. Tu peux encore les restaurer.',
          "status='moved'", 'size DESC', 'moved'),
     ]
 
@@ -214,15 +233,19 @@ def _phash_dist(a, b):
 # --------------------------------------------------------------------------
 
 class Library:
-    def __init__(self, root, blur_t=40.0, dark_t=22.0, workers=None, sim_threshold=8, sim_window=90):
-        self.root = Path(root).resolve()
-        self.data = self.root / DATA_DIR
+    mode = 'local'
+
+    def __init__(self, root, blur_t=40.0, dark_t=22.0, workers=None, sim_threshold=8, sim_window=90,
+                 data_dir=None):
+        self.root = Path(root).resolve() if root else None
+        self.data = Path(data_dir) if data_dir else default_data_dir(self.root)
+        self.cloud_only = 0
         self.thumbs = self.data / 'thumbs'
         self.thumbs.mkdir(parents=True, exist_ok=True)
         self.blur_t, self.dark_t = blur_t, dark_t
         self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
         self.sim_threshold, self.sim_window = sim_threshold, sim_window
-        self.cats = categories(blur_t, dark_t)
+        self.cats = categories(blur_t, dark_t, icloud=self.mode == 'icloud')
         self.cat_by_key = {c[0]: c for c in self.cats}
         self.lock = threading.RLock()
         self.db = sqlite3.connect(str(self.data / 'index.db'), check_same_thread=False)
@@ -240,6 +263,10 @@ class Library:
             CREATE INDEX IF NOT EXISTS i_status ON files(status);
             CREATE INDEX IF NOT EXISTS i_live ON files(live_of);
             ''')
+            cols = {r[1] for r in self.db.execute('PRAGMA table_info(files)')}
+            for col, typ in (('name', 'TEXT'), ('screenshot', 'INTEGER'), ('live', 'INTEGER')):
+                if col not in cols:
+                    self.db.execute(f'ALTER TABLE files ADD COLUMN {col} {typ}')
             self.db.commit()
 
     # -- utilitaires -------------------------------------------------------
@@ -273,6 +300,7 @@ class Library:
     def _scan(self):
         self.progress.update(phase='listing', message='Recherche des fichiers…', done=0, total=0)
         found = {}
+        cloud_only = set()
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = [d for d in dirnames
                            if d not in (DATA_DIR, TRASH_DIR) and not d.startswith('.')]
@@ -290,6 +318,10 @@ class Library:
                     continue
                 rel = os.path.relpath(full, self.root).replace(os.sep, '/')
                 found[rel] = (kind, ext, st.st_size, st.st_mtime)
+                # Windows : fichier « disponible en ligne uniquement » (OneDrive, iCloud…).
+                # L'ouvrir le téléchargerait : on ne l'analyse pas.
+                if getattr(st, 'st_file_attributes', 0) & (0x400000 | 0x40000 | 0x1000):
+                    cloud_only.add(rel)
                 if len(found) % 500 == 0:
                     self.progress['message'] = f'Recherche des fichiers… {len(found)}'
 
@@ -322,7 +354,9 @@ class Library:
             todo = [r for r in self.db.execute(
                 "SELECT id, rel, kind, size, analyzed, sha, live_of FROM files "
                 "WHERE COALESCE(status,'')!='moved'")
-                if not r['analyzed'] or (r['size'] in dup_sizes and not r['sha'] and r['live_of'] is None)]
+                if r['rel'] not in cloud_only and (
+                    not r['analyzed'] or (r['size'] in dup_sizes and not r['sha'] and r['live_of'] is None))]
+        self.cloud_only = len(cloud_only)
 
         total = len(todo)
         self.progress.update(phase='analyzing', done=0, total=total,
@@ -348,7 +382,11 @@ class Library:
         self.progress.update(phase='grouping', message='Recherche des doublons et des rafales…')
         self.compute_groups()
         n = self.q("SELECT COUNT(*) FROM files")[0][0]
-        self.progress.update(phase='ready', message=f'Analyse terminée : {n} fichiers.')
+        msg = f'Analyse terminée : {n} fichiers.'
+        if self.cloud_only:
+            msg += (f' ⚠ {self.cloud_only} fichiers ne sont que dans le cloud et n\'ont pas été téléchargés :'
+                    ' utilise plutôt le mode iCloud direct.')
+        self.progress.update(phase='ready', message=msg)
 
     def _save_results(self, results):
         with self.lock:
@@ -434,7 +472,15 @@ class Library:
                 tags.append('petite')
             mk = r['make'] or ''
             low = r['rel'].lower()
-            if 'screenshot' in low or 'capture d' in low or (r['ext'] == '.png' and not mk):
+            if self.mode == 'icloud':
+                if r['screenshot']:
+                    tags.append("capture d'écran")
+                elif r['ext'] in ('.jpg', '.jpeg', '.png', '.webp', '.gif') and \
+                        not (r['name'] or '').upper().startswith('IMG'):
+                    tags.append('reçue')
+            elif not r['analyzed']:
+                pass
+            elif 'screenshot' in low or 'capture d' in low or (r['ext'] == '.png' and not mk):
                 tags.append("capture d'écran")
             elif not mk and r['ext'] in ('.jpg', '.jpeg', '.webp', '.gif'):
                 tags.append('reçue')
@@ -445,11 +491,13 @@ class Library:
         if r['error']:
             tags.append('illisible')
         return {
-            'id': r['id'], 'name': os.path.basename(r['rel']), 'rel': r['rel'], 'kind': r['kind'],
+            'id': r['id'], 'name': r['name'] or os.path.basename(r['rel']), 'rel': r['name'] or r['rel'],
+            'kind': r['kind'],
             'ext': r['ext'], 'size': r['size'], 'taken': r['taken'], 'width': r['width'],
             'height': r['height'], 'duration': r['duration'], 'status': r['status'],
             'blur': r['blur'], 'tags': tags, 'make': r['make'],
-            'live': bool(self.q("SELECT 1 FROM files WHERE live_of=? LIMIT 1", (r['id'],))),
+            'live': bool(r['live']) if self.mode == 'icloud' else
+            bool(self.q("SELECT 1 FROM files WHERE live_of=? LIMIT 1", (r['id'],))),
         }
 
     def stats(self):
@@ -465,9 +513,43 @@ class Library:
         trash = self.q("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE status='trash'")[0]
         total = self.q("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files "
                        "WHERE COALESCE(status,'')!='moved'")[0]
-        return {'root': str(self.root), 'progress': self.progress, 'cats': cats,
+        return {'root': self.label(), 'mode': self.mode, 'progress': self.progress, 'cats': cats,
                 'trash': {'count': trash[0], 'size': trash[1]},
                 'total': {'count': total[0], 'size': total[1]}}
+
+    def label(self):
+        return str(self.root)
+
+    # -- fichiers (redéfinis par le mode iCloud) --------------------------------
+    def serve_media(self, r):
+        p = self.path_of(r)
+        if not p.exists():
+            return 'fichier introuvable', 404
+        if r['kind'] == 'video':
+            mt = 'video/mp4' if r['ext'] in ('.mov', '.mp4', '.m4v') else None
+            return send_file(p, mimetype=mt, conditional=True)
+        if r['ext'] in CONVERT_EXT:
+            try:
+                with Image.open(p) as im:
+                    img = ImageOps.exif_transpose(im).convert('RGB')
+                img.thumbnail((2560, 2560))
+                buf = io.BytesIO()
+                img.save(buf, 'JPEG', quality=88)
+                buf.seek(0)
+                return send_file(buf, mimetype='image/jpeg')
+            except Exception:
+                return send_file(self.thumbs / f"{r['id']}.jpg", mimetype='image/jpeg')
+        return send_file(p, conditional=True)
+
+    def open_external(self, r):
+        p = str(self.path_of(r))
+        if sys.platform.startswith('win'):
+            os.startfile(p)  # noqa
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', p])
+        else:
+            subprocess.Popen(['xdg-open', p])
+        return True
 
     def list(self, cat, offset, limit, undecided):
         w, order = self.where(cat, undecided)
@@ -657,14 +739,7 @@ def make_app(lib):
         r = row(fid)
         if not r:
             return jsonify(ok=False), 404
-        p = str(lib.path_of(r))
-        if sys.platform.startswith('win'):
-            os.startfile(p)  # noqa
-        elif sys.platform == 'darwin':
-            subprocess.Popen(['open', p])
-        else:
-            subprocess.Popen(['xdg-open', p])
-        return jsonify(ok=True)
+        return jsonify(ok=bool(lib.open_external(r)))
 
     @app.get('/thumb/<int:fid>')
     def thumb(fid):
@@ -684,24 +759,7 @@ def make_app(lib):
         r = row(fid)
         if not r:
             return 'introuvable', 404
-        p = lib.path_of(r)
-        if not p.exists():
-            return 'fichier introuvable', 404
-        if r['kind'] == 'video':
-            mt = 'video/mp4' if r['ext'] in ('.mov', '.mp4', '.m4v') else None
-            return send_file(p, mimetype=mt, conditional=True)
-        if r['ext'] in CONVERT_EXT:
-            try:
-                with Image.open(p) as im:
-                    img = ImageOps.exif_transpose(im).convert('RGB')
-                img.thumbnail((2560, 2560))
-                buf = io.BytesIO()
-                img.save(buf, 'JPEG', quality=88)
-                buf.seek(0)
-                return send_file(buf, mimetype='image/jpeg')
-            except Exception:
-                return send_file(lib.thumbs / f'{fid}.jpg', mimetype='image/jpeg')
-        return send_file(p, conditional=True)
+        return lib.serve_media(r)
 
     return app
 
@@ -720,12 +778,26 @@ def choose_folder():
         return input('Chemin du dossier de photos : ').strip().strip('"')
 
 
+def ask_mode():
+    print("\n  Tri Photos\n")
+    print("  1. Trier directement sur iCloud (recommandé : rien n'est téléchargé en entier,")
+    print("     les suppressions vont dans « Supprimés récemment » d'iCloud)")
+    print("  2. Trier un dossier de photos déjà téléchargées sur ce PC")
+    while True:
+        c = input("\n  Ton choix (1 ou 2) : ").strip()
+        if c in ('1', '2'):
+            return c
+
+
 def main():
-    ap = argparse.ArgumentParser(description='Trier une grosse photothèque en local.')
-    ap.add_argument('dossier', nargs='?', help='dossier contenant les photos et vidéos')
+    ap = argparse.ArgumentParser(description='Trier une grosse photothèque iCloud.')
+    ap.add_argument('dossier', nargs='?', help='dossier de photos sur le PC (sinon : choix au démarrage)')
+    ap.add_argument('--icloud', nargs='?', const='', metavar='EMAIL',
+                    help='trier directement sur iCloud (adresse Apple facultative)')
     ap.add_argument('--port', type=int, default=8765)
-    ap.add_argument('--seuil-flou', type=float, default=40.0,
-                    help='en dessous = photo floue (défaut 40 ; monte à 80 pour en attraper plus)')
+    ap.add_argument('--seuil-flou', type=float, default=None,
+                    help='en dessous = photo floue (défaut 40 en local, 100 en mode iCloud ; '
+                         'monte-le pour en attraper plus)')
     ap.add_argument('--seuil-sombre', type=float, default=22.0, help='luminosité moyenne 0-255 (défaut 22)')
     ap.add_argument('--similarite', type=int, default=8,
                     help='écart max entre deux photos « similaires » (défaut 8 ; plus bas = plus strict)')
@@ -733,18 +805,33 @@ def main():
     ap.add_argument('--pas-de-navigateur', action='store_true')
     a = ap.parse_args()
 
-    folder = a.dossier or choose_folder()
-    if not folder or not os.path.isdir(folder):
-        print('Dossier introuvable :', folder)
-        sys.exit(1)
+    use_icloud = a.icloud is not None
+    if not use_icloud and not a.dossier:
+        use_icloud = ask_mode() == '1'
 
     _register_heif()
-    lib = Library(folder, blur_t=a.seuil_flou, dark_t=a.seuil_sombre,
-                  workers=a.coeurs, sim_threshold=a.similarite)
+    if use_icloud:
+        from icloud_mode import ICloudLibrary, login
+        api, email = login(a.icloud or None)
+        lib = ICloudLibrary(api, email, blur_t=a.seuil_flou or 100.0, dark_t=a.seuil_sombre,
+                            sim_threshold=a.similarite)
+    else:
+        folder = a.dossier or choose_folder()
+        if not folder or not os.path.isdir(folder):
+            print('Dossier introuvable :', folder)
+            sys.exit(1)
+        if is_synced_icloud_folder(folder):
+            print("\n  ⚠ Ce dossier est synchronisé avec iCloud (iCloud pour Windows).")
+            print("  L'analyser téléchargerait toute ta photothèque, et déplacer des fichiers")
+            print("  dedans modifierait ton iCloud. Utilise plutôt le mode « iCloud direct » :")
+            print("  relance l'outil et choisis 1.\n")
+            sys.exit(1)
+        lib = Library(folder, blur_t=a.seuil_flou or 40.0, dark_t=a.seuil_sombre,
+                      workers=a.coeurs, sim_threshold=a.similarite)
     threading.Thread(target=lib.scan, daemon=True).start()
 
     url = f'http://127.0.0.1:{a.port}/'
-    print(f'\n  Tri Photos — {lib.root}\n  Interface : {url}\n  (Ctrl+C pour quitter)\n')
+    print(f'\n  Tri Photos — {lib.label()}\n  Interface : {url}\n  (Ctrl+C pour quitter)\n')
     if not a.pas_de_navigateur:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     import logging

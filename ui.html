@@ -128,7 +128,7 @@
 <div id="swipe">
   <div class="top">
     <div class="t" id="swipeTitle"></div>
-    <button onclick="openExternal()" title="Ouvrir avec le lecteur de l'ordinateur (O)">↗ Ouvrir</button>
+    <button id="openBtn" onclick="openExternal()" title="Ouvrir avec le lecteur de l'ordinateur (O)">↗ Ouvrir</button>
     <button onclick="closeSwipe()">✕ Fermer (Échap)</button>
   </div>
   <div id="stage"><div id="card"></div></div>
@@ -144,7 +144,7 @@
     </span>
   </div>
   <div class="keys"><kbd>←</kbd> jeter · <kbd>→</kbd> garder · <kbd>↑</kbd> passer · <kbd>⌫</kbd> annuler ·
-    <kbd>Espace</kbd> pause · <kbd>S</kbd> vitesse · <kbd>M</kbd> son · <kbd>O</kbd> ouvrir · ou fais glisser la photo</div>
+    <kbd>Espace</kbd> pause · <kbd>S</kbd> vitesse · <kbd>M</kbd> son<span id="openKey"> · <kbd>O</kbd> ouvrir</span> · ou fais glisser la photo</div>
 </div>
 <div id="toast"></div>
 
@@ -194,7 +194,10 @@ async function refreshStats() {
     if (c.view === 'grid' && c.count && c.undecided !== c.count) n += `<br>${c.undecided} à trier`;
     h += `<div class="cat ${c.key === CAT ? 'active' : ''}" onclick="selectCat('${c.key}')"><span>${esc(c.title)}</span><span class="n">${n}</span></div>`;
   }
-  h += `<div class="hint">Rien n'est supprimé : les fichiers jetés sont déplacés dans <b>_A_SUPPRIMER</b> quand tu le décides.</div>`;
+  h += STATS.mode === 'icloud'
+    ? `<div class="hint">Rien n'est supprimé tant que tu ne cliques pas sur « Supprimer sur iCloud ». Ensuite, tout reste récupérable 30 jours dans « Supprimés récemment ».</div>`
+    : `<div class="hint">Rien n'est supprimé : les fichiers jetés sont déplacés dans <b>_A_SUPPRIMER</b> quand tu le décides.</div>`;
+  $('#openBtn').style.display = $('#openKey').style.display = STATS.mode === 'icloud' ? 'none' : '';
   nav.innerHTML = h;
   return STATS;
 }
@@ -217,13 +220,22 @@ async function render() {
   head += '</div>';
 
   if (c.view === 'groups') return renderGroups(head);
-  if (c.view === 'trash') {
+  if (c.view === 'trash' && STATS.mode === 'icloud') {
+    head += `<div class="banner"><b>${STATS.trash.count} éléments marqués · ${fmtSize(STATS.trash.size)}</b>
+      <p>Clique sur une miniature pour la retirer de la liste. Le bouton ci-dessous les envoie dans l'album
+      <b>« Supprimés récemment »</b> de ton iCloud : ils y restent récupérables 30 jours. La place se libère vraiment
+      quand cet album est vidé (automatiquement après 30 jours, ou à la main depuis l'iPhone).</p>
+      <button class="danger" ${STATS.trash.count ? '' : 'disabled'} onclick="applyTrash()">Supprimer ${STATS.trash.count} éléments sur iCloud</button></div>`;
+  } else if (c.view === 'trash') {
     head += `<div class="banner"><b>${STATS.trash.count} fichiers marqués · ${fmtSize(STATS.trash.size)}</b>
       <p>Clique sur une miniature pour la retirer de la liste. Le bouton ci-dessous déplace les fichiers dans le dossier
       <b>_A_SUPPRIMER</b> (à l'intérieur de ton dossier photos). Tu pourras encore les restaurer ; tu supprimes ce dossier toi-même quand tu es sûr.</p>
       <button class="danger" ${STATS.trash.count ? '' : 'disabled'} onclick="applyTrash()">Déplacer ${STATS.trash.count} fichiers dans _A_SUPPRIMER</button></div>`;
   }
-  if (c.view === 'moved') {
+  if (c.view === 'moved' && STATS.mode === 'icloud') {
+    head += `<div class="banner"><p>Ces éléments sont dans l'album <b>« Supprimés récemment »</b> d'iCloud.
+      Pour en récupérer un : app Photos de l'iPhone (ou icloud.com/photos) → « Supprimés récemment » → Récupérer.</p></div>`;
+  } else if (c.view === 'moved') {
     head += `<div class="banner"><p>Ces fichiers sont dans <b>_A_SUPPRIMER</b>. Clique sur une miniature pour la remettre à sa place.
       Quand tu es sûr, supprime toi-même le dossier <b>_A_SUPPRIMER</b>.</p></div>`;
   }
@@ -274,6 +286,9 @@ async function tileClick(id) {
     await api('/api/decide', {ids: [id], status: null});
     $('#t' + id).remove(); toast('Retiré de la liste.'); refreshStats(); return;
   }
+  if (CAT === 'moved' && STATS.mode === 'icloud') {
+    toast("Pour le récupérer : app Photos → « Supprimés récemment » → Récupérer.", 5000); return;
+  }
   if (CAT === 'moved') {
     const r = await api('/api/restore', {ids: [id]});
     if (r.errors.length) toast('Erreur : ' + esc(r.errors[0])); else { $('#t' + id).remove(); toast('Fichier restauré.'); }
@@ -282,10 +297,13 @@ async function tileClick(id) {
   startSwipe(id);
 }
 async function applyTrash() {
-  if (!confirm(`Déplacer ${STATS.trash.count} fichiers (${fmtSize(STATS.trash.size)}) dans le dossier _A_SUPPRIMER ?`)) return;
-  toast('Déplacement en cours…', 60000);
+  const ic = STATS.mode === 'icloud';
+  const q = ic ? `Envoyer ${STATS.trash.count} éléments (${fmtSize(STATS.trash.size)}) dans « Supprimés récemment » sur iCloud ?\n\nIls resteront récupérables 30 jours.`
+               : `Déplacer ${STATS.trash.count} fichiers (${fmtSize(STATS.trash.size)}) dans le dossier _A_SUPPRIMER ?`;
+  if (!confirm(q)) return;
+  toast(ic ? 'Suppression sur iCloud en cours… (environ 1 seconde par élément, ne ferme pas la page)' : 'Déplacement en cours…', 3600000);
   const r = await api('/api/apply', {});
-  toast(`${r.moved} fichiers déplacés (${fmtSize(r.size)}).` + (r.errors.length ? `<br>${r.errors.length} erreurs : ${esc(r.errors[0])}` : ''), 7000);
+  toast((ic ? `${r.moved} éléments envoyés dans « Supprimés récemment » (${fmtSize(r.size)}).` : `${r.moved} fichiers déplacés (${fmtSize(r.size)}).`) + (r.errors.length ? `<br>${r.errors.length} erreurs : ${esc(r.errors[0])}` : ''), 7000);
   await refreshStats(); render();
 }
 
@@ -375,8 +393,9 @@ async function show() {
   if (it.kind === 'video') {
     card.innerHTML = `<video id="vid" src="/media/${it.id}" autoplay loop playsinline ${MUTED ? 'muted' : ''} controls></video>${stamps}`;
     const v = $('#vid'); v.playbackRate = SPEED;
-    v.onerror = () => { card.innerHTML = `<div class="err"><img src="/thumb/${it.id}" style="max-height:50vh"><p>Le navigateur ne sait pas lire cette vidéo (souvent du HEVC).</p>
-      <button onclick="openExternal()">↗ L'ouvrir avec le lecteur de l'ordinateur</button></div>${stamps}`; };
+    v.onerror = () => { card.innerHTML = `<div class="err"><img src="/thumb/${it.id}" style="max-height:50vh"><p>Le navigateur ne sait pas lire cette vidéo` +
+      (STATS.mode === 'icloud' ? ' (iCloud ne l\'a peut-être pas encore préparée). Décide sur la miniature.</p>' :
+      ` (souvent du HEVC).</p><button onclick="openExternal()">↗ L'ouvrir avec le lecteur de l'ordinateur</button>`) + `</div>${stamps}`; };
     $('#videoCtl').style.display = 'inline-flex';
   } else {
     card.innerHTML = `<img src="/media/${it.id}" draggable="false" onerror="this.src='/thumb/${it.id}'">${stamps}`;
