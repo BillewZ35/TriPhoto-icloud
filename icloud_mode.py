@@ -187,8 +187,7 @@ class ICloudLibrary(Library):
         self.http = self._make_http()
         self.progress.update(phase='listing', message='Lecture de la photothèque iCloud…', done=0, total=0)
         found = {}
-        with self.api_lock:
-            album = self.api.photos.all
+        album = self._wait_for_library()
         it = iter(album)
         while True:
             with self.api_lock:
@@ -260,6 +259,26 @@ class ICloudLibrary(Library):
         self.compute_groups()
         n = self.q("SELECT COUNT(*) FROM files WHERE COALESCE(status,'')!='moved'")[0][0]
         self.progress.update(phase='ready', message=f'Analyse terminée : {n} éléments dans iCloud.')
+
+    def _wait_for_library(self):
+        """La première fois qu'une photothèque est lue depuis le web, Apple doit l'« indexer » :
+        de quelques minutes à quelques heures pour une grosse photothèque. On patiente et on réessaie."""
+        start, attempt = time.time(), 0
+        while True:
+            try:
+                with self.api_lock:
+                    return self.api.photos.all
+            except Exception as e:
+                if 'index' not in str(e).lower():
+                    raise
+            attempt += 1
+            waited = int((time.time() - start) // 60)
+            for left in range(120, 0, -1):
+                self.progress.update(phase='waiting', done=0, total=0, message=(
+                    "Apple prépare ta photothèque pour l'accès depuis le PC (normal la première fois ; "
+                    "de quelques minutes à quelques heures pour une grosse photothèque). "
+                    f"Attente depuis {waited} min — nouvel essai dans {left} s. Laisse l'outil ouvert."))
+                time.sleep(1)
 
     def _describe(self, a):
         kind = 'video' if a.item_type == 'movie' else 'photo'
