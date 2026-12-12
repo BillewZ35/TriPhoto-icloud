@@ -11,6 +11,10 @@ Il s'ouvre dans ton navigateur.
 - **Vidéos triées par poids** : les plus lourdes d'abord (idéal pour les vidéos de la salle).
 - **Mode swipe** : ← jeter, → garder, à la souris, au clavier ou au doigt. Les vidéos se lancent
   toutes seules, et tu peux accélérer en 2× ou 4× (touche `S`).
+- **Tout jeter / tout garder d'un coup** : dans chaque catégorie (captures d'écran, images reçues…),
+  un bouton marque tout en une fois, avec un bouton « Annuler » juste après.
+- **Vidéos rapides** : la vignette s'affiche tout de suite, la vidéo se lit en version légère, et les
+  3 suivantes se préchargent pendant que tu regardes (touche `H` pour passer en 720p).
 - **Doublons et rafales par groupes** : la meilleure version est pré-cochée. Un clic suffit pour valider toute la page.
 - **Rien n'est supprimé sans ton feu vert** : tu marques, tu vérifies la liste « À supprimer », puis tu cliques
   sur « Supprimer sur iCloud ». Les éléments vont dans l'album **« Supprimés récemment »** d'iCloud,
@@ -70,6 +74,7 @@ des miniatures prennent environ 10 à 30 minutes pour 10 000 éléments. Tu peux
 | `Retour arrière` | annuler la dernière décision |
 | `Espace` | pause vidéo |
 | `S` / `M` | vitesse / son de la vidéo |
+| `H` | qualité vidéo : légère (rapide) ou 720p (mode iCloud) |
 | `O` | ouvrir le fichier avec le lecteur du PC |
 | `Échap` | fermer |
 

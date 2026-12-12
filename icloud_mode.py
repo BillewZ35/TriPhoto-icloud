@@ -317,11 +317,74 @@ class ICloudLibrary(Library):
             out['error'] = f'{type(e).__name__}: {e}'[:300]
         return out
 
+    # -- vidéos : version légère + préchargement ----------------------------------
+    CACHE_MAX = 3 * 1024 ** 3   # 3 Go de vidéos préchargées au maximum
+
+    def _cache_path(self, fid):
+        d = self.data / 'videos'
+        d.mkdir(exist_ok=True)
+        return d / f'{fid}.mp4'
+
+    def prefetch(self, ids):
+        """Télécharge en fond la version légère des prochaines vidéos du swipe."""
+        if not hasattr(self, '_prefetcher'):
+            self._prefetcher = ThreadPoolExecutor(2)
+            self._prefetching = set()
+        for fid in ids:
+            rows = self.q("SELECT id, rel, kind FROM files WHERE id=?", (fid,))
+            if not rows or rows[0]['kind'] != 'video' or fid in self._prefetching \
+                    or self._cache_path(fid).exists():
+                continue
+            self._prefetching.add(fid)
+            self._prefetcher.submit(self._download_video, fid, rows[0]['rel'])
+
+    def _download_video(self, fid, asset_id):
+        dst = self._cache_path(fid)
+        tmp = dst.with_suffix('.part')
+        try:
+            for attempt in (0, 1):
+                asset = self._asset(asset_id, refresh=attempt == 1)
+                url, _ = self._url(asset, 'video', ('thumb', 'medium')) if asset else (None, None)
+                if not url:
+                    return
+                try:
+                    with self.http.get(url, stream=True, timeout=120) as up:
+                        if up.status_code != 200:
+                            continue
+                        with open(tmp, 'wb') as f:
+                            for chunk in up.iter_content(1024 * 1024):
+                                f.write(chunk)
+                    os.replace(tmp, dst)
+                    self._trim_cache()
+                    return
+                except Exception:
+                    continue
+        finally:
+            self._prefetching.discard(fid)
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def _trim_cache(self):
+        files = sorted((self.data / 'videos').glob('*.mp4'), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        while files and total > self.CACHE_MAX:
+            p = files.pop(0)
+            total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+
     # -- affichage ---------------------------------------------------------------
     def serve_media(self, r):
-        """Photo : version moyenne (JPEG ~1-2 Mo). Vidéo : version 720p diffusée en direct."""
+        """Photo : version moyenne (JPEG ~1-2 Mo). Vidéo : version légère (préchargée si possible),
+        ou 720p avec ?q=hd."""
+        hd = request.args.get('q') == 'hd'
         if r['kind'] == 'video':
-            versions = ('medium', 'thumb', 'original')
+            cached = self._cache_path(r['id'])
+            if not hd and cached.exists():
+                return send_file(cached, mimetype='video/mp4', conditional=True)
+            versions = ('medium', 'thumb', 'original') if hd else ('thumb', 'medium', 'original')
             mimetype = 'video/mp4'
         else:
             versions = ('medium', 'original') if r['ext'] in ('.jpg', '.jpeg', '.png', '.gif', '.webp') \

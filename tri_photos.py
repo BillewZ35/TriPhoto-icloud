@@ -606,6 +606,26 @@ class Library:
                             f"AND COALESCE(status,'')!='moved'", [status, *ids, *ids])
             self.db.commit()
 
+    def decide_category(self, cat, status, undecided):
+        """Marque d'un coup tout ce qui est affiché dans une catégorie. Renvoie l'état d'avant (pour annuler)."""
+        w, _ = self.where(cat, undecided)
+        rows = self.q(f"SELECT id, status, size FROM files WHERE {w} AND COALESCE(status,'') != 'moved'")
+        before = [[r['id'], r['status']] for r in rows if r['status'] != status]
+        self.decide([r['id'] for r in rows], status)
+        return {'count': len(before), 'size': sum(r['size'] or 0 for r in rows if r['status'] != status),
+                'before': before}
+
+    def set_statuses(self, pairs):
+        with self.lock:
+            for fid, st in pairs:
+                if st in ('keep', 'trash', None):
+                    self.db.execute("UPDATE files SET status=? WHERE (id=? OR live_of=?) "
+                                    "AND COALESCE(status,'')!='moved'", (st, fid, fid))
+            self.db.commit()
+
+    def prefetch(self, ids):
+        pass   # utile seulement en mode iCloud
+
     def group_done(self, key, keep, trash):
         self.decide(keep, 'keep')
         self.decide(trash, 'trash')
@@ -711,6 +731,25 @@ def make_app(lib):
     def decide():
         d = request.get_json(force=True)
         lib.decide([int(i) for i in d.get('ids', [])], d.get('status'))
+        return jsonify(ok=True)
+
+    @app.post('/api/decide_cat')
+    def decide_cat():
+        d = request.get_json(force=True)
+        if d.get('cat') in ('all', 'photos', 'moved') or d.get('status') not in ('keep', 'trash', None):
+            return jsonify(error='non autorisé'), 400
+        return jsonify(lib.decide_category(d['cat'], d.get('status'), bool(d.get('undecided'))))
+
+    @app.post('/api/set_statuses')
+    def set_statuses():
+        d = request.get_json(force=True)
+        lib.set_statuses([(int(i), st) for i, st in d.get('pairs', [])])
+        return jsonify(ok=True)
+
+    @app.post('/api/prefetch')
+    def prefetch():
+        d = request.get_json(force=True)
+        lib.prefetch([int(i) for i in d.get('ids', [])][:5])
         return jsonify(ok=True)
 
     @app.post('/api/group_done')

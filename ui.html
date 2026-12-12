@@ -92,6 +92,9 @@
   #card .stamp.k { left: 30px; color: var(--keep); border-color: var(--keep); transform: rotate(-12deg); }
   #card .stamp.t { right: 30px; color: var(--trash); border-color: var(--trash); transform: rotate(12deg); }
   #card .err { color: var(--muted); text-align: center; }
+  #card .loading { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.75);
+    padding: 6px 14px; border-radius: 8px; font-size: 13px; pointer-events: none; }
+  .bulk { display: flex; gap: 8px; }
   #info { text-align: center; padding: 6px 16px 0; color: var(--muted); font-size: 13px; min-height: 24px; }
   #info b { color: var(--text); }
   #info .tag { display: inline-block; background: var(--panel2); border-radius: 5px; padding: 0 6px; margin: 0 2px; color: var(--text); }
@@ -140,11 +143,12 @@
     <button class="big k" onclick="decideCur('keep')" title="Garder (→)">♥</button>
     <span id="videoCtl" style="display:none; gap:8px">
       <button id="speedBtn" onclick="cycleSpeed()" title="Vitesse (S)">1×</button>
+      <button id="hdBtn" onclick="toggleHD()" title="Qualité : légère (rapide) ou 720p (H)">SD</button>
       <button id="muteBtn" onclick="toggleMute()" title="Son (M)">🔇</button>
     </span>
   </div>
   <div class="keys"><kbd>←</kbd> jeter · <kbd>→</kbd> garder · <kbd>↑</kbd> passer · <kbd>⌫</kbd> annuler ·
-    <kbd>Espace</kbd> pause · <kbd>S</kbd> vitesse · <kbd>M</kbd> son<span id="openKey"> · <kbd>O</kbd> ouvrir</span> · ou fais glisser la photo</div>
+    <kbd>Espace</kbd> pause · <kbd>S</kbd> vitesse · <kbd>M</kbd> son · <kbd>H</kbd> qualité<span id="openKey"> · <kbd>O</kbd> ouvrir</span> · ou fais glisser la photo</div>
 </div>
 <div id="toast"></div>
 
@@ -198,6 +202,7 @@ async function refreshStats() {
     ? `<div class="hint">Rien n'est supprimé tant que tu ne cliques pas sur « Supprimer sur iCloud ». Ensuite, tout reste récupérable 30 jours dans « Supprimés récemment ».</div>`
     : `<div class="hint">Rien n'est supprimé : les fichiers jetés sont déplacés dans <b>_A_SUPPRIMER</b> quand tu le décides.</div>`;
   $('#openBtn').style.display = $('#openKey').style.display = STATS.mode === 'icloud' ? 'none' : '';
+  $('#hdBtn').style.display = STATS.mode === 'icloud' ? '' : 'none';
   nav.innerHTML = h;
   return STATS;
 }
@@ -216,7 +221,14 @@ async function render() {
   if (c.view === 'grid') {
     head += `<label><input type="checkbox" ${UNDECIDED ? 'checked' : ''} onchange="UNDECIDED=this.checked; render()"> seulement à trier</label>
       <button class="primary" onclick="startSwipe()">▶ Mode swipe</button>`;
+    if (!['all', 'photos'].includes(CAT)) {
+      const n = UNDECIDED ? c.undecided : c.count;
+      head += `<div class="bulk" style="flex-basis:100%; justify-content:flex-end">
+        <button ${n ? '' : 'disabled'} onclick="bulk('trash')" style="color:var(--trash)">✕ Tout jeter (${n})</button>
+        <button ${n ? '' : 'disabled'} onclick="bulk('keep')" style="color:var(--keep)">♥ Tout garder (${n})</button></div>`;
+    }
   }
+  if (c.view === 'trash' && STATS.trash.count) head += `<button onclick="bulk(null)">Tout retirer de la liste</button>`;
   head += '</div>';
 
   if (c.view === 'groups') return renderGroups(head);
@@ -295,6 +307,24 @@ async function tileClick(id) {
     refreshStats(); return;
   }
   startSwipe(id);
+}
+async function bulk(status) {
+  const c = cat(CAT);
+  const n = c.view === 'trash' ? STATS.trash.count : (UNDECIDED ? c.undecided : c.count);
+  const what = status === 'trash' ? 'à supprimer' : status === 'keep' ? 'à garder' : 'hors de la liste « À supprimer »';
+  if (!confirm(`Marquer ${n} éléments de « ${c.title} » ${what} ?` +
+      (status === 'trash' ? `\n\nRien n'est supprimé tout de suite : tu valideras dans « À supprimer ».` : ''))) return;
+  const r = await api('/api/decide_cat', {cat: CAT, status, undecided: c.view === 'grid' && UNDECIDED});
+  LAST_BULK = r.before;
+  toast(`${r.count} éléments marqués ${what}${r.size ? ' (' + fmtSize(r.size) + ')' : ''}. ` +
+        `<button onclick="undoBulk()" style="margin-left:8px">Annuler</button>`, 10000);
+  await refreshStats(); render();
+}
+let LAST_BULK = null;
+async function undoBulk() {
+  if (!LAST_BULK) return;
+  await api('/api/set_statuses', {pairs: LAST_BULK}); LAST_BULK = null;
+  toast('Annulé.', 1500); await refreshStats(); render();
 }
 async function applyTrash() {
   const ic = STATS.mode === 'icloud';
@@ -391,8 +421,10 @@ async function show() {
   card.style.transform = ''; card.style.transition = '';
   const stamps = '<div class="stamp k">GARDER</div><div class="stamp t">JETER</div>';
   if (it.kind === 'video') {
-    card.innerHTML = `<video id="vid" src="/media/${it.id}" autoplay loop playsinline ${MUTED ? 'muted' : ''} controls></video>${stamps}`;
+    card.innerHTML = `<video id="vid" src="/media/${it.id}${HD ? '?q=hd' : ''}" poster="/thumb/${it.id}" autoplay loop playsinline ${MUTED ? 'muted' : ''} controls></video>` +
+      `<div class="loading" id="vload">Chargement de la vidéo… tu peux déjà décider avec ← →</div>${stamps}`;
     const v = $('#vid'); v.playbackRate = SPEED;
+    v.addEventListener('playing', () => { const l = $('#vload'); if (l) l.remove(); });
     v.onerror = () => { card.innerHTML = `<div class="err"><img src="/thumb/${it.id}" style="max-height:50vh"><p>Le navigateur ne sait pas lire cette vidéo` +
       (STATS.mode === 'icloud' ? ' (iCloud ne l\'a peut-être pas encore préparée). Décide sur la miniature.</p>' :
       ` (souvent du HEVC).</p><button onclick="openExternal()">↗ L'ouvrir avec le lecteur de l'ordinateur</button>`) + `</div>${stamps}`; };
@@ -406,8 +438,12 @@ async function show() {
   $('#info').innerHTML = `<b>${esc(it.name)}</b> · ${fmtDate(it.taken)} · ${fmtSize(it.size)}` +
     (it.kind === 'video' ? ` · ${fmtDur(it.duration)}` : '') + (it.width ? ` · ${it.width}×${it.height}` : '') +
     (it.make ? ` · ${esc(it.make)}` : '') + (it.live ? ' · Live Photo' : '') + st + (tags ? '<br>' + tags : '');
-  // précharge les photos suivantes
-  ensure(QI + 1).then(() => Q.slice(QI + 1, QI + 3).forEach(id => { const n = CACHE[id]; if (n && n.kind === 'photo') new Image().src = '/media/' + id; }));
+  // précharge les photos suivantes et (mode iCloud) les 3 prochaines vidéos
+  ensure(QI + 1).then(() => {
+    Q.slice(QI + 1, QI + 3).forEach(id => { const n = CACHE[id]; if (n && n.kind === 'photo') new Image().src = '/media/' + id; });
+    const vids = Q.slice(QI + 1, QI + 8).filter(id => CACHE[id] && CACHE[id].kind === 'video').slice(0, 3);
+    if (vids.length && STATS.mode === 'icloud') api('/api/prefetch', {ids: vids});
+  });
 }
 async function decideCur(status) {
   if (QI >= Q.length) return;
@@ -435,6 +471,8 @@ function cycleSpeed() {
   SPEED = {1: 2, 2: 4, 4: 1}[SPEED]; $('#speedBtn').textContent = SPEED + '×';
   const v = $('#vid'); if (v) v.playbackRate = SPEED;
 }
+let HD = false;
+function toggleHD() { HD = !HD; $('#hdBtn').textContent = HD ? 'HD' : 'SD'; const it = CACHE[Q[QI]]; if (it && it.kind === 'video') show(); }
 function toggleMute() {
   MUTED = !MUTED; $('#muteBtn').textContent = MUTED ? '🔇' : '🔊';
   const v = $('#vid'); if (v) v.muted = MUTED;
@@ -483,6 +521,7 @@ document.addEventListener('keydown', e => {
   else if (k === 's' || k === 'S') cycleSpeed();
   else if (k === 'm' || k === 'M') toggleMute();
   else if (k === 'o' || k === 'O') openExternal();
+  else if (k === 'h' || k === 'H') toggleHD();
   else if (k === ' ') { const v = $('#vid'); if (v) v.paused ? v.play() : v.pause(); }
   else return;
   e.preventDefault();
